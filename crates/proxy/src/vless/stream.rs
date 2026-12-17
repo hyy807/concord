@@ -12,7 +12,7 @@ use rand::RngExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::vision_io::{VisionRead, VisionWrite};
-use crate::addr_codec::{SOCKS, VMESS};
+use crate::addr_codec::VMESS;
 use crate::lazy::HeadFirst;
 
 pub(crate) const FLOW_VISION: &str = "xtls-rprx-vision";
@@ -45,10 +45,11 @@ pub(crate) fn request_header(
 }
 
 /// The vendor X365 request framing:
-/// `"X365" | version(1) | cmd | uuid(16) | port(BE) | [addrType | addr] | payload`,
-/// where `addrType | addr` is the SOCKS5 layout without its trailing port.
-/// `X365_VARIANT` keeps the reference implementation's experimental bit switches
-/// (1: force the UDP command, 2: little-endian port, 4: ASCII uuid).
+/// `"X365" | version(1) | cmd | uuid(16) | port(2) | [addrType | addr] | payload`,
+/// where `addrType | addr` uses VLESS/VMess address types (IPv4 1, domain 2
+/// with its length prefix, IPv6 3), not the SOCKS5 layout. `X365_VARIANT` keeps
+/// the reference implementation's experimental bit switches (1: force the UDP
+/// command, 2: little-endian port, 4: ASCII uuid).
 pub(crate) fn x365_request_header(
     user: &[u8; 16],
     command: u8,
@@ -58,6 +59,7 @@ pub(crate) fn x365_request_header(
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(0);
+    let mux = command == CMD_MUX;
     let command = if command == CMD_TCP && variant & 1 == 0 {
         CMD_TCP
     } else {
@@ -78,13 +80,13 @@ pub(crate) fn x365_request_header(
     } else {
         out.extend_from_slice(&port.to_be_bytes());
     }
-    if command != CMD_MUX {
-        // Go writes `dst.AddrType` and `dst.Addr` (domain addresses keep their
-        // length prefix), i.e. the SOCKS5 encoding minus the trailing port.
-        let mut socks = Vec::new();
-        SOCKS.write(dst, &mut socks)?;
-        let cut = socks.len().saturating_sub(2);
-        out.extend_from_slice(socks.get(..cut).unwrap_or_default());
+    if !mux {
+        // Go writes `dst.AddrType` and `dst.Addr` where the type comes from
+        // `vless.Atyp*` (1/2/3), i.e. the VMess/VLESS encoding without its
+        // leading port. `VMESS.write` yields `[port][atyp][addr]`.
+        let mut wire = Vec::new();
+        VMESS.write(dst, &mut wire)?;
+        out.extend_from_slice(wire.get(2..).unwrap_or_default());
     }
     Ok(out)
 }
@@ -1166,5 +1168,69 @@ mod tests {
             }
         }
         assert_eq!(payloads, vec![b"AAAA".to_vec(), b"BBBB".to_vec()]);
+    }
+}
+
+#[cfg(test)]
+mod x365_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
+
+    use super::*;
+
+    #[test]
+    fn x365_header_uses_vless_address_types() {
+        let user = [0xab; 16];
+        let domain = Address::new("example.com", 443);
+        let header = x365_request_header(&user, CMD_TCP, &domain).unwrap();
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"X365");
+        expected.extend_from_slice(&[1, CMD_TCP]);
+        expected.extend_from_slice(&user);
+        expected.extend_from_slice(&443u16.to_be_bytes());
+        expected.push(2);
+        expected.push(11);
+        expected.extend_from_slice(b"example.com");
+        assert_eq!(header, expected);
+
+        let v4 = x365_request_header(&user, CMD_TCP, &Address::new("1.2.3.4", 80)).unwrap();
+        assert_eq!(v4.get(24), Some(&1));
+        assert_eq!(v4.get(25..29), Some([1, 2, 3, 4].as_slice()));
+        assert_eq!(v4.len(), 29);
+
+        let v6 = x365_request_header(&user, CMD_TCP, &Address::new("::1", 443)).unwrap();
+        assert_eq!(v6.get(24), Some(&3));
+        assert_eq!(v6.len(), 25 + 16);
+    }
+
+    #[test]
+    fn x365_mux_skips_address() {
+        let user = [0x11; 16];
+        let header = x365_request_header(&user, CMD_MUX, &Address::new("example.com", 53)).unwrap();
+        assert_eq!(header.len(), 4 + 1 + 1 + 16 + 2);
+        assert_eq!(header.get(4), Some(&1));
+        assert_eq!(header.get(5), Some(&CMD_UDP));
+    }
+
+    #[tokio::test]
+    async fn response_head_checks_magic_and_status() {
+        use tokio::io::AsyncReadExt;
+
+        let (mut writer, reader) = tokio::io::duplex(32);
+        let mut stream = response_skip_x365(reader);
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            writer.write_all(b"X365\x00\xaa").await.unwrap();
+        });
+        let mut out = [0u8; 1];
+        stream.read_exact(&mut out).await.unwrap();
+        assert_eq!(out, [0xaa]);
+
+        let (mut writer, reader) = tokio::io::duplex(32);
+        let mut stream = response_skip_x365(reader);
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            writer.write_all(b"X365\x01").await.unwrap();
+        });
+        assert!(stream.read_exact(&mut out).await.is_err());
     }
 }
