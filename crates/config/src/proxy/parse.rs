@@ -19,6 +19,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use indexmap::IndexMap;
 use serde_json::Value;
 
+use super::private::*;
 use super::types::*;
 use crate::Map;
 use crate::error::{ConfigError, Result};
