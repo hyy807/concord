@@ -535,7 +535,10 @@
       "dns",
       "rematch",
       "gost-relay",
-      "naive"
+      "naive",
+      "heysocks",
+      "onesocks",
+      "oppa"
     ],
     "t2": [
       "tailscale",
