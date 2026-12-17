@@ -685,6 +685,10 @@ fn xhttp_layer(
         keep_alive_period: reuse_keep_alive(&opts.reuse),
         http1,
         has_reality,
+        x365_auth_file: ctx
+            .home
+            .as_ref()
+            .map(|home| home.join("x365-auth.json")),
     };
     let client = XhttpClient::new(options, dial, download, ctx.tasks.clone())
         .map_err(|err| BuildError::invalid(err.to_string()))?;

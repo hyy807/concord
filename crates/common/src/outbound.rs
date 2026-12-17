@@ -47,6 +47,9 @@ pub enum OutboundKind {
     AnyTls,
     ShadowQuic,
     Naive,
+    Heysocks,
+    OneSocks,
+    Oppa,
 }
 
 impl OutboundKind {
@@ -81,6 +84,9 @@ impl OutboundKind {
             OutboundKind::AnyTls => "AnyTLS",
             OutboundKind::ShadowQuic => "ShadowQuic",
             OutboundKind::Naive => "Naive",
+            OutboundKind::Heysocks => "Heysocks",
+            OutboundKind::OneSocks => "OneSocks",
+            OutboundKind::Oppa => "Oppa",
         }
     }
 
@@ -120,7 +126,10 @@ impl OutboundKind {
             | OutboundKind::Mieru
             | OutboundKind::AnyTls
             | OutboundKind::ShadowQuic
-            | OutboundKind::Naive => false,
+            | OutboundKind::Naive
+            | OutboundKind::Heysocks
+            | OutboundKind::OneSocks
+            | OutboundKind::Oppa => false,
         }
     }
 }

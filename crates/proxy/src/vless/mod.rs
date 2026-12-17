@@ -24,7 +24,7 @@ pub(crate) async fn test_encrypt_handshake(
     Ok(Box::new(client.handshake(io).await?))
 }
 pub(crate) use self::stream::request_header;
-use self::stream::response_skip;
+use self::stream::{response_skip, response_skip_x365, x365_request_header};
 pub(crate) use self::stream::{CMD_MUX, CMD_TCP, CMD_UDP, FLOW_VISION, Vision};
 use crate::addr_codec::{MAX_ADDR_LEN, PACKET_ADDR};
 use crate::ctx::{BuildCtx, BuildError};
@@ -49,10 +49,16 @@ struct Vless {
     vision: bool,
     mode: VlessUdpMode,
     encryption: Option<Arc<encryption::Client>>,
+    x365: bool,
 }
 
 impl Vless {
     async fn stream(&self, cx: &DialCx<'_>, command: u8, dst: &Address) -> io::Result<BoxStream> {
+        if self.x365 && !self.vision && self.encryption.is_none() {
+            let header = x365_request_header(&self.user, command, dst)?;
+            let io = self.link.open(cx).await?;
+            return Ok(Box::new(response_skip_x365(HeadFirst::new(io, header))));
+        }
         let flow = self.vision.then_some(FLOW_VISION);
         let header = request_header(&self.user, flow, command, dst)?;
         if let Some(encryption) = &self.encryption {
@@ -207,6 +213,7 @@ pub(crate) fn build(
         vision,
         mode,
         encryption,
+        x365: opts.x365,
     }))
 }
 

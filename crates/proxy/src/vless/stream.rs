@@ -12,7 +12,7 @@ use rand::RngExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::vision_io::{VisionRead, VisionWrite};
-use crate::addr_codec::VMESS;
+use crate::addr_codec::{SOCKS, VMESS};
 use crate::lazy::HeadFirst;
 
 pub(crate) const FLOW_VISION: &str = "xtls-rprx-vision";
@@ -42,6 +42,64 @@ pub(crate) fn request_header(
         VMESS.write(dst, &mut out)?;
     }
     Ok(out)
+}
+
+/// The vendor X365 request framing:
+/// `"X365" | version(1) | cmd | uuid(16) | port(BE) | [addrType | addr] | payload`,
+/// where `addrType | addr` is the SOCKS5 layout without its trailing port.
+/// `X365_VARIANT` keeps the reference implementation's experimental bit switches
+/// (1: force the UDP command, 2: little-endian port, 4: ASCII uuid).
+pub(crate) fn x365_request_header(
+    user: &[u8; 16],
+    command: u8,
+    dst: &Address,
+) -> io::Result<Vec<u8>> {
+    let variant: u32 = std::env::var("X365_VARIANT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let command = if command == CMD_TCP && variant & 1 == 0 {
+        CMD_TCP
+    } else if command == CMD_TCP {
+        CMD_UDP
+    } else {
+        CMD_UDP
+    };
+    let mut out = Vec::with_capacity(5 + 16 + 2 + 1 + 257);
+    out.extend_from_slice(b"X365");
+    out.push(1);
+    out.push(command);
+    if variant & 4 != 0 {
+        out.extend_from_slice(uuid_text(user).as_bytes());
+    } else {
+        out.extend_from_slice(user);
+    }
+    let port = dst.port();
+    if variant & 2 != 0 {
+        out.extend_from_slice(&port.to_le_bytes());
+    } else {
+        out.extend_from_slice(&port.to_be_bytes());
+    }
+    if command != CMD_MUX {
+        // Go writes `dst.AddrType` and `dst.Addr` (domain addresses keep their
+        // length prefix), i.e. the SOCKS5 encoding minus the trailing port.
+        let mut socks = Vec::new();
+        SOCKS.write(dst, &mut socks)?;
+        let cut = socks.len().saturating_sub(2);
+        out.extend_from_slice(socks.get(..cut).unwrap_or_default());
+    }
+    Ok(out)
+}
+
+fn uuid_text(user: &[u8; 16]) -> String {
+    let mut text = String::with_capacity(36);
+    for (index, byte) in user.iter().enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
 }
 
 enum Response {
@@ -76,6 +134,63 @@ pub(crate) fn response_skip<S>(inner: S) -> HeadRead<S, ResponseHead> {
             },
         },
     )
+}
+
+/// Reads and validates the 5-byte `"X365" | status` response head.
+pub(crate) struct X365ResponseHead {
+    buf: [u8; 5],
+    have: usize,
+    done: bool,
+}
+
+pub(crate) fn response_skip_x365<S>(inner: S) -> HeadRead<S, X365ResponseHead> {
+    HeadRead::new(
+        inner,
+        X365ResponseHead {
+            buf: [0; 5],
+            have: 0,
+            done: false,
+        },
+    )
+}
+
+impl ReadLayer for X365ResponseHead {
+    fn poll_read<R: AsyncRead + Unpin + ?Sized>(
+        &mut self,
+        inner: &mut R,
+        cx: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        loop {
+            if self.done {
+                return Pin::new(&mut *inner).poll_read(cx, out);
+            }
+            let mut read = ReadBuf::new(self.buf.get_mut(self.have..).unwrap_or_default());
+            ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
+            let n = read.filled().len();
+            if n == 0 {
+                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+            }
+            self.have += n;
+            if self.have == 5 {
+                if self.buf.get(..4) != Some(b"X365".as_slice()) {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "x365: bad magic",
+                    )));
+                }
+                if let Some(&status) = self.buf.get(4)
+                    && status != 0
+                {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("x365: server status 0x{status:02x}"),
+                    )));
+                }
+                self.done = true;
+            }
+        }
+    }
 }
 
 impl ReadLayer for ResponseHead {

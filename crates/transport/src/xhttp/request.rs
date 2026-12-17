@@ -111,6 +111,34 @@ pub(crate) struct RequestFactory {
     path: String,
 }
 
+/// Injects the device-auth file's fields as the vendor's request headers:
+/// `did` -> x-did, `sig` -> x-sig, `auth` -> Authorization, `ip` -> x-client-ip.
+/// An unset or unreadable file leaves the headers untouched.
+fn apply_x365_auth(headers: &mut HeaderMap, home_file: Option<&std::path::Path>) {
+    let path = std::env::var_os("X365_AUTH_FILE")
+        .map(std::path::PathBuf::from)
+        .or_else(|| home_file.map(std::path::Path::to_path_buf));
+    let Some(path) = path else { return };
+    let Ok(data) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else {
+        return;
+    };
+    for (json_key, header) in [
+        ("did", "x-did"),
+        ("sig", "x-sig"),
+        ("auth", "authorization"),
+        ("ip", "x-client-ip"),
+    ] {
+        if let Some(text) = value.get(json_key).and_then(serde_json::Value::as_str)
+            && !text.is_empty()
+        {
+            headers.set(header, text);
+        }
+    }
+}
+
 impl RequestFactory {
     pub fn new(opts: XhttpOptions, settings: Settings, browser: Browser) -> RequestFactory {
         let path = normalized_path(&opts, &settings);
@@ -132,6 +160,7 @@ impl RequestFactory {
             headers.set(key, value);
         }
         self.browser.apply_fetch_defaults(&mut headers);
+        apply_x365_auth(&mut headers, self.opts.x365_auth_file.as_deref());
         headers
     }
 

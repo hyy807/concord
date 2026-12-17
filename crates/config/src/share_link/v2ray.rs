@@ -126,6 +126,35 @@ pub(super) fn decode_vless(
     out.push(map);
 }
 
+/// EFAN's `x365://` link: VLESS over XHTTP (stream-one) + REALITY unless the link
+/// spells them out, with the vendor's X365 request framing selected.
+pub(super) fn decode_x365(
+    line: &str,
+    names: &mut HashMap<String, u32>,
+    out: &mut Vec<Map>,
+) {
+    let Some(mut link) = Link::parse(line) else {
+        return;
+    };
+    if let Some(decoded) = try_decode_base64(&link.host).and_then(|b| String::from_utf8(b).ok()) {
+        link.host = decoded;
+    }
+    if !link.query.iter().any(|(key, _)| key == "type") {
+        link.query.push(("type".into(), "xhttp".into()));
+    }
+    if !link.query.iter().any(|(key, _)| key == "security") {
+        link.query.push(("security".into(), "reality".into()));
+    }
+    let mut map = Map::new();
+    if v_share_link(names, &link, "vless", &mut map).is_err() {
+        return;
+    }
+    insert_text(&mut map, "flow", &link.get("flow").to_lowercase());
+    insert_text(&mut map, "encryption", link.get("encryption"));
+    map.insert("x365".into(), Value::Bool(true));
+    out.push(map);
+}
+
 fn v_share_link(
     names: &mut HashMap<String, u32>,
     link: &Link,

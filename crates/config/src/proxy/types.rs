@@ -337,6 +337,8 @@ pub struct VlessOpts {
     pub packet_addr: bool,
     pub xudp: bool,
     pub packet_encoding: String,
+    /// Vendor x365 framing over VLESS instead of the standard request header.
+    pub x365: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -351,6 +353,8 @@ pub struct TrojanOpts {
     pub server: String,
     pub port: u16,
     pub password: String,
+    /// FastUP variant: effective password is lower_hex(MD5(password + mpw)).
+    pub mpw: String,
     pub tls: TlsOpts,
     pub transport: Transport,
     pub ss: Option<TrojanSsOpts>,
@@ -430,11 +434,68 @@ pub struct AnyTlsOpts {
     pub port: u16,
     pub password: String,
     pub tls: TlsOpts,
+    /// LightXtreme private authentication overrides the session's 32-byte password hash.
+    pub private_auth: bool,
+    pub platform_marker: u8,
+    /// Vendor carrier: AnyTLS frames inside an XHTTP stream (TLS terminated by the carrier).
+    pub transport: Option<AnyTlsTransport>,
     pub client_metadata: String,
     pub idle_session_check_interval: u32,
     pub idle_session_timeout: u32,
     pub min_idle_session: u32,
     pub disable_reuse: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AnyTlsTransport {
+    /// Only "xhttp" is implemented.
+    pub kind: String,
+    pub path: String,
+    pub host: String,
+    pub mode: String,
+    pub headers: IndexMap<String, String>,
+    pub obfs_key: String,
+    pub download: Option<Box<XhttpDownload>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeysocksOpts {
+    pub server: String,
+    pub port: u16,
+    pub password: String,
+    pub fake_net_tcp: String,
+    pub fake_net_udp: String,
+    pub network: String,
+    pub servername: String,
+    pub cipher: String,
+    pub padding_len: String,
+    pub alpn: Vec<String>,
+    pub sni: String,
+    pub client_fingerprint: String,
+    pub xhttp_host: String,
+    pub xhttp_path: String,
+    pub xhttp_mode: String,
+    /// `xhttp-opts` was present, even empty.
+    pub has_xhttp: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OneSocksOpts {
+    pub server: String,
+    pub port: u16,
+    pub password: String,
+    pub cipher: String,
+    pub padding_len: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OppaOpts {
+    pub server: String,
+    pub port: u16,
+    pub password: String,
+    pub sni: String,
+    pub verify_cert: bool,
+    pub alpn: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -677,6 +738,9 @@ pub enum ProxyKind {
     Ssh(SshOpts),
     ShadowQuic(Box<ShadowQuicOpts>),
     Naive(Box<NaiveOpts>),
+    Heysocks(Box<HeysocksOpts>),
+    OneSocks(Box<OneSocksOpts>),
+    Oppa(Box<OppaOpts>),
 }
 
 impl ProxyKind {
@@ -706,6 +770,9 @@ impl ProxyKind {
             ProxyKind::Ssh(_) => "ssh",
             ProxyKind::ShadowQuic(_) => "shadowquic",
             ProxyKind::Naive(_) => "naive",
+            ProxyKind::Heysocks(_) => "heysocks",
+            ProxyKind::OneSocks(_) => "onesocks",
+            ProxyKind::Oppa(_) => "oppa",
         }
     }
 
@@ -736,6 +803,9 @@ impl ProxyKind {
             ProxyKind::Ssh(o) => Some((&o.server, o.port)),
             ProxyKind::ShadowQuic(o) => Some((&o.server, o.port)),
             ProxyKind::Naive(o) => Some((&o.server, o.port)),
+            ProxyKind::Heysocks(o) => Some((&o.server, o.port)),
+            ProxyKind::OneSocks(o) => Some((&o.server, o.port)),
+            ProxyKind::Oppa(o) => Some((&o.server, o.port)),
         }
     }
 }

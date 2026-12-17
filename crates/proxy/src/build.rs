@@ -55,5 +55,8 @@ fn build_kind(def: &ProxyDef, ctx: &BuildCtx) -> Result<Arc<dyn Outbound>, Build
         ProxyKind::Ssh(opts) => crate::ssh::build(def, opts, ctx),
         ProxyKind::ShadowQuic(opts) => crate::shadowquic::build(def, opts, ctx),
         ProxyKind::Mieru(opts) => crate::mieru::build(def, opts, ctx),
+        ProxyKind::Heysocks(opts) => crate::heysocks::build(def, opts, ctx),
+        ProxyKind::OneSocks(opts) => crate::onesocks::build(def, opts, ctx),
+        ProxyKind::Oppa(opts) => crate::oppa::build(def, opts, ctx),
     }
 }
