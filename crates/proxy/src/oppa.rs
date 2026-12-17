@@ -223,6 +223,8 @@ pub(crate) fn build(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
+
     use super::*;
 
     #[test]

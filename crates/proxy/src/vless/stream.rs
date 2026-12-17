@@ -60,8 +60,6 @@ pub(crate) fn x365_request_header(
         .unwrap_or(0);
     let command = if command == CMD_TCP && variant & 1 == 0 {
         CMD_TCP
-    } else if command == CMD_TCP {
-        CMD_UDP
     } else {
         CMD_UDP
     };

@@ -100,15 +100,15 @@ pub(crate) fn build_first_block(
         )
     })?;
     let copy_len = decoy.len().min(FAKE_HEADER_LENGTH);
-    if let Some(head) = handshake.get_mut(..copy_len) {
-        if let Some(src) = decoy.get(..copy_len) {
-            head.copy_from_slice(src);
-        }
+    if let Some(head) = handshake.get_mut(..copy_len)
+        && let Some(src) = decoy.get(..copy_len)
+    {
+        head.copy_from_slice(src);
     }
-    if copy_len < FAKE_HEADER_LENGTH {
-        if let Some(tail) = handshake.get_mut(copy_len..FAKE_HEADER_LENGTH) {
-            rand::rng().fill(tail);
-        }
+    if copy_len < FAKE_HEADER_LENGTH
+        && let Some(tail) = handshake.get_mut(copy_len..FAKE_HEADER_LENGTH)
+    {
+        rand::rng().fill(tail);
     }
     if let Some(hmac_at) = handshake.get_mut(FAKE_HEADER_LENGTH..FAKE_HEADER_LENGTH + 16) {
         hmac_at.copy_from_slice(&token_hmac(&config.seed));
@@ -329,6 +329,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> Stream for XStreamConn<
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
+
     use super::*;
 
     #[test]

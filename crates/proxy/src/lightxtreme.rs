@@ -56,7 +56,9 @@ fn auth_at(password: &str, marker: u8, t0: u64, t1: u64) -> [u8; 32] {
     let mut auth = [0u8; 32];
     auth[..16].copy_from_slice(&decoded);
     for (i, byte) in decoded.iter().enumerate() {
-        auth[16 + i] = byte ^ stamp[i];
+        if let (Some(dst), Some(mask)) = (auth.get_mut(16 + i), stamp.get(i)) {
+            *dst = byte ^ mask;
+        }
     }
     auth
 }
@@ -65,6 +67,8 @@ static FIRST: OnceLock<u64> = OnceLock::new();
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
+
     use super::*;
 
     #[test]
