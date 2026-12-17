@@ -22,7 +22,7 @@ use concord_common::{
 use concord_config::proxy::{OneSocksOpts, ProxyDef, TlsOpts};
 use md5::{Digest, Md5};
 use rand::RngExt;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
 
 use crate::addr_codec::SOCKS;
 use crate::aesctr::AesCtr;
@@ -172,7 +172,10 @@ impl Outbound for OneSocks {
         let mut request = header;
         request.extend_from_slice(&address);
         let stream = self.link.open(cx).await?;
-        let conn = OneSocksConn::new(stream, self.key.clone(), self.hmac, encrypt, request);
+        // The reference client writes the request block at dial time; reading
+        // must not be the first side to act or server-first protocols deadlock.
+        let conn =
+            OneSocksConn::start(stream, self.key.clone(), self.hmac, encrypt, &request).await?;
         Ok(Box::new(conn))
     }
 
@@ -186,9 +189,8 @@ impl Outbound for OneSocks {
 }
 
 /// The OneSocks stream: the request block and destination address are written
-/// on the first write (or flush), writes are encrypted with the outbound CTR
-/// stream, and the server block is read lazily on the first Read so neither
-/// side waits for the other.
+/// eagerly at dial time, writes continue on the outbound CTR stream, and the
+/// server block is read lazily on the first Read.
 struct OneSocksConn<S> {
     inner: S,
     key: Vec<u8>,
@@ -206,8 +208,16 @@ struct OneSocksConn<S> {
 }
 
 impl<S: AsyncWrite + Unpin> OneSocksConn<S> {
-    fn new(inner: S, key: Vec<u8>, hmac: [u8; 16], encrypt: AesCtr, request: Vec<u8>) -> Self {
-        OneSocksConn {
+    async fn start(
+        mut inner: S,
+        key: Vec<u8>,
+        hmac: [u8; 16],
+        encrypt: AesCtr,
+        request: &[u8],
+    ) -> io::Result<Self> {
+        inner.write_all(request).await?;
+        inner.flush().await?;
+        Ok(OneSocksConn {
             inner,
             key,
             hmac,
@@ -219,9 +229,9 @@ impl<S: AsyncWrite + Unpin> OneSocksConn<S> {
             rest: Vec::new(),
             rest_need: 0,
             rest_got: 0,
-            write_buf: request,
+            write_buf: Vec::new(),
             write_pos: 0,
-        }
+        })
     }
 
     fn poll_drain(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
@@ -445,6 +455,33 @@ mod tests {
         for bad in ["8", "8-", "a-b", "1-2-3", "-5", "1-300"] {
             assert!(PaddingRange::parse(bad).is_err(), "accepted {bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn request_block_is_sent_at_start() {
+        use tokio::io::AsyncReadExt;
+
+        let password = PASSWORD;
+        let key = kdf(password.as_bytes(), 16);
+        let hmac = password_hmac(password);
+        let iv = [7u8; 16];
+        let mut encrypt = AesCtr::new(&key, &iv).unwrap();
+        let header = build_header(&hmac, 4, &iv).unwrap();
+        let mut dst = Vec::new();
+        SOCKS
+            .write(&Address::new("example.com", 443), &mut dst)
+            .unwrap();
+        encrypt.apply(&mut dst);
+        let mut request = header;
+        request.extend_from_slice(&dst);
+
+        let (client, mut server) = tokio::io::duplex(1024);
+        let _conn = OneSocksConn::start(client, key, hmac, encrypt, &request)
+            .await
+            .unwrap();
+        let mut seen = vec![0u8; request.len()];
+        server.read_exact(&mut seen).await.unwrap();
+        assert_eq!(seen, request);
     }
 
     #[test]

@@ -64,11 +64,6 @@ pub(crate) fn build(
 ) -> Result<Arc<dyn Outbound>, BuildError> {
     let (seed, extra_hex) = xstream::parse_password(&opts.password)
         .map_err(|err| BuildError::invalid(err.to_string()))?;
-    if hex::decode(&opts.fake_net_tcp).is_err() {
-        return Err(BuildError::invalid(
-            "xstream: decode fake-net.tcp: invalid hex",
-        ));
-    }
     let config = Config {
         seed,
         extra_hex,
