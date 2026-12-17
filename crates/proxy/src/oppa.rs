@@ -87,9 +87,7 @@ impl Outbound for Oppa {
         let local = raw
             .tcp()
             .and_then(|tcp| tcp.local_addr().ok())
-            .ok_or_else(|| {
-                io::Error::other("oppa: no local socket address for the UDP channel")
-            })?;
+            .ok_or_else(|| io::Error::other("oppa: no local socket address for the UDP channel"))?;
         let tls = self.tls.connect(raw, &self.sni_fallback).await?;
         let mut stream: BoxStream = Box::new(tls);
         let mut head = Vec::with_capacity(PASSWORD_SIZE + 1);
@@ -162,9 +160,9 @@ impl Decoder for OppaDecoder {
                 "oppa: invalid UDP channel address",
             ));
         };
-        let rest = body.get(used..).ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidData, "oppa: short UDP frame")
-        })?;
+        let rest = body
+            .get(used..)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "oppa: short UDP frame"))?;
         let Some((destination, dest_used)) = SOCKS.parse(rest)? else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -210,12 +208,9 @@ pub(crate) fn build(
     };
     let connector = connector(&tls, spec, ctx, true)?;
     let link = Link::plain(def, &opts.server, opts.port, &ctx.tasks);
-    let info = link.egress.info(
-        OutboundKind::Oppa,
-        &opts.server,
-        opts.port,
-        def.common.udp,
-    );
+    let info = link
+        .egress
+        .info(OutboundKind::Oppa, &opts.server, opts.port, def.common.udp);
     Ok(Arc::new(Oppa {
         info,
         link,
@@ -257,6 +252,10 @@ mod tests {
 
         let mut big = PacketBuf::with_headroom(encoder.headroom());
         big.extend_from_slice(&vec![0u8; MAX_UDP_BODY]);
-        assert!(encoder.encode(&mut big, &Address::new("1.2.3.4", 1)).is_err());
+        assert!(
+            encoder
+                .encode(&mut big, &Address::new("1.2.3.4", 1))
+                .is_err()
+        );
     }
 }

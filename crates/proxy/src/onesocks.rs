@@ -24,8 +24,8 @@ use md5::{Digest, Md5};
 use rand::RngExt;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-use crate::aesctr::AesCtr;
 use crate::addr_codec::SOCKS;
+use crate::aesctr::AesCtr;
 use crate::ctx::{BuildCtx, BuildError};
 use crate::link::simple_link;
 use crate::node::Link;
@@ -127,7 +127,10 @@ impl PaddingRange {
 
 fn build_header(hmac: &[u8; 16], padding: usize, iv: &[u8; IV_SIZE]) -> io::Result<Vec<u8>> {
     let padding_len = u8::try_from(padding).map_err(|_| {
-        io::Error::new(io::ErrorKind::InvalidInput, "onesocks: invalid padding length")
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "onesocks: invalid padding length",
+        )
     })?;
     let mut header = Vec::with_capacity(2 + padding + HEADER_HMAC_SIZE + 1 + IV_SIZE);
     header.push(FRAME_MAGIC);
@@ -169,13 +172,7 @@ impl Outbound for OneSocks {
         let mut request = header;
         request.extend_from_slice(&address);
         let stream = self.link.open(cx).await?;
-        let conn = OneSocksConn::new(
-            stream,
-            self.key.clone(),
-            self.hmac,
-            encrypt,
-            request,
-        );
+        let conn = OneSocksConn::new(stream, self.key.clone(), self.hmac, encrypt, request);
         Ok(Box::new(conn))
     }
 
@@ -209,13 +206,7 @@ struct OneSocksConn<S> {
 }
 
 impl<S: AsyncWrite + Unpin> OneSocksConn<S> {
-    fn new(
-        inner: S,
-        key: Vec<u8>,
-        hmac: [u8; 16],
-        encrypt: AesCtr,
-        request: Vec<u8>,
-    ) -> Self {
+    fn new(inner: S, key: Vec<u8>, hmac: [u8; 16], encrypt: AesCtr, request: Vec<u8>) -> Self {
         OneSocksConn {
             inner,
             key,
@@ -255,8 +246,7 @@ impl<S: AsyncRead + Unpin> OneSocksConn<S> {
                 return Poll::Ready(Ok(()));
             }
             if self.head_got < 2 {
-                let mut read =
-                    ReadBuf::new(self.head.get_mut(self.head_got..).unwrap_or_default());
+                let mut read = ReadBuf::new(self.head.get_mut(self.head_got..).unwrap_or_default());
                 ready!(Pin::new(&mut self.inner).poll_read(cx, &mut read))?;
                 let n = read.filled().len();
                 if n == 0 {
@@ -278,9 +268,7 @@ impl<S: AsyncRead + Unpin> OneSocksConn<S> {
                 self.rest_got = 0;
             }
             if self.rest_got < self.rest_need {
-                let mut read = ReadBuf::new(
-                    self.rest.get_mut(self.rest_got..).unwrap_or_default(),
-                );
+                let mut read = ReadBuf::new(self.rest.get_mut(self.rest_got..).unwrap_or_default());
                 ready!(Pin::new(&mut self.inner).poll_read(cx, &mut read))?;
                 let n = read.filled().len();
                 if n == 0 {
@@ -308,7 +296,9 @@ impl<S: AsyncRead + Unpin> OneSocksConn<S> {
                 .rest
                 .get(padding + HEADER_HMAC_SIZE)
                 .copied()
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "onesocks: short header"))?;
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidData, "onesocks: short header")
+                })?;
             if usize::from(marker) != IV_SIZE {
                 return Poll::Ready(Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -400,11 +390,14 @@ pub(crate) fn build(
     if opts.password.is_empty() {
         return Err(BuildError::invalid("onesocks: password is required"));
     }
-    let key_size = cipher_key_size(&opts.cipher).map_err(|err| BuildError::invalid(err.to_string()))?;
+    let key_size =
+        cipher_key_size(&opts.cipher).map_err(|err| BuildError::invalid(err.to_string()))?;
     let padding = PaddingRange::parse(&opts.padding_len)
         .map_err(|err| BuildError::invalid(err.to_string()))?;
     let link = simple_link(def, &opts.server, opts.port, &TlsOpts::default(), ctx)?;
-    let info = link.egress.info(OutboundKind::OneSocks, &opts.server, opts.port, false);
+    let info = link
+        .egress
+        .info(OutboundKind::OneSocks, &opts.server, opts.port, false);
     Ok(Arc::new(OneSocks {
         info,
         link,
@@ -438,7 +431,12 @@ mod tests {
 
     #[test]
     fn padding_window() {
-        for (spec, want) in [("", (0, 0)), ("8-64", (8, 64)), ("0-1", (0, 1)), ("5-5", (0, 0))] {
+        for (spec, want) in [
+            ("", (0, 0)),
+            ("8-64", (8, 64)),
+            ("0-1", (0, 1)),
+            ("5-5", (0, 0)),
+        ] {
             let got = PaddingRange::parse(spec).unwrap();
             assert_eq!((got.min, got.max), want, "{spec}");
         }

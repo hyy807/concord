@@ -40,7 +40,8 @@ impl Outbound for Heysocks {
     async fn connect(&self, cx: &DialCx<'_>, dst: &Address) -> io::Result<BoxStream> {
         let mut address = Vec::new();
         SOCKS.write(dst, &mut address)?;
-        let (first_block, encrypt, key, iv_offset) = xstream::build_first_block(&self.config, &address)?;
+        let (first_block, encrypt, key, iv_offset) =
+            xstream::build_first_block(&self.config, &address)?;
         let mut stream = self.open(cx).await?;
         stream.write_all(&first_block).await?;
         stream.flush().await?;
@@ -119,16 +120,12 @@ pub(crate) fn build(
     } else {
         simple_link(def, &opts.server, opts.port, &TlsOpts::default(), ctx)?
     };
-    let egress_info = link.egress.info(
-        OutboundKind::Heysocks,
-        &opts.server,
-        opts.port,
-        false,
-    );
+    let egress_info = link
+        .egress
+        .info(OutboundKind::Heysocks, &opts.server, opts.port, false);
     Ok(Arc::new(Heysocks {
         info: egress_info,
         link,
         config,
     }))
 }
-

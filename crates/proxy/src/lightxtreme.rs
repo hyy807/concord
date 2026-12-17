@@ -50,7 +50,8 @@ fn auth_at(password: &str, marker: u8, t0: u64, t1: u64) -> [u8; 32] {
         return fallback();
     }
     let mut stamp = [0u8; 16];
-    stamp[..8].copy_from_slice(&(t0.wrapping_mul(10).wrapping_add(u64::from(marker))).to_be_bytes());
+    stamp[..8]
+        .copy_from_slice(&(t0.wrapping_mul(10).wrapping_add(u64::from(marker))).to_be_bytes());
     stamp[8..].copy_from_slice(&t1.to_be_bytes());
     let mut auth = [0u8; 32];
     auth[..16].copy_from_slice(&decoded);
@@ -69,9 +70,21 @@ mod tests {
     #[test]
     fn auth_vectors() {
         for (marker, second, expected) in [
-            (3u8, 1791000755843u64, "00112233445566778899aabbccddeeff0011327abbf617568899ab1b332b507c"),
-            (3, 1791000757155, "00112233445566778899aabbccddeeff0011327abbf617568899ab1b332b2d5c"),
-            (1, 1791000755843, "00112233445566778899aabbccddeeff0011327abbf617688899ab1b332b507c"),
+            (
+                3u8,
+                1791000755843u64,
+                "00112233445566778899aabbccddeeff0011327abbf617568899ab1b332b507c",
+            ),
+            (
+                3,
+                1791000757155,
+                "00112233445566778899aabbccddeeff0011327abbf617568899ab1b332b2d5c",
+            ),
+            (
+                1,
+                1791000755843,
+                "00112233445566778899aabbccddeeff0011327abbf617688899ab1b332b507c",
+            ),
         ] {
             let got = auth_at(
                 "00112233445566778899AABBCCDDEEFF",
@@ -85,7 +98,12 @@ mod tests {
 
     #[test]
     fn fallback_uses_sha256() {
-        for password in ["dummy-password", "zz112233445566778899aabbccddeeff", "00112233445566778899aabbccddee", ""] {
+        for password in [
+            "dummy-password",
+            "zz112233445566778899aabbccddeeff",
+            "00112233445566778899aabbccddee",
+            "",
+        ] {
             let expected: [u8; 32] = Sha256::digest(password.as_bytes()).into();
             assert_eq!(auth(password, 3), expected);
         }

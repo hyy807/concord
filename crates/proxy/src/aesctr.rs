@@ -4,8 +4,8 @@
 use std::io;
 
 use aes::{Aes128, Aes192, Aes256};
-use ctr::cipher::{KeyIvInit, StreamCipher};
 use ctr::Ctr128BE;
+use ctr::cipher::{KeyIvInit, StreamCipher};
 
 pub(crate) enum AesCtr {
     A128(Ctr128BE<Aes128>),
@@ -17,15 +17,15 @@ impl AesCtr {
     pub(crate) fn new(key: &[u8], iv: &[u8; 16]) -> io::Result<Self> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid AES-CTR key length");
         let cipher = match key.len() {
-            16 => AesCtr::A128(
-                Ctr128BE::<Aes128>::new_from_slices(key, iv).map_err(|_| invalid())?,
-            ),
-            24 => AesCtr::A192(
-                Ctr128BE::<Aes192>::new_from_slices(key, iv).map_err(|_| invalid())?,
-            ),
-            32 => AesCtr::A256(
-                Ctr128BE::<Aes256>::new_from_slices(key, iv).map_err(|_| invalid())?,
-            ),
+            16 => {
+                AesCtr::A128(Ctr128BE::<Aes128>::new_from_slices(key, iv).map_err(|_| invalid())?)
+            }
+            24 => {
+                AesCtr::A192(Ctr128BE::<Aes192>::new_from_slices(key, iv).map_err(|_| invalid())?)
+            }
+            32 => {
+                AesCtr::A256(Ctr128BE::<Aes256>::new_from_slices(key, iv).map_err(|_| invalid())?)
+            }
             _ => return Err(invalid()),
         };
         Ok(cipher)

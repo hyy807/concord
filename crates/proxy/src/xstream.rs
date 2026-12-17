@@ -158,12 +158,7 @@ pub(crate) struct XStreamConn<S> {
 }
 
 impl<S> XStreamConn<S> {
-    pub(crate) fn new(
-        inner: S,
-        encrypt: AesCtr,
-        key: [u8; 16],
-        iv_offset: usize,
-    ) -> Self {
+    pub(crate) fn new(inner: S, encrypt: AesCtr, key: [u8; 16], iv_offset: usize) -> Self {
         XStreamConn {
             inner,
             encrypt,
@@ -182,10 +177,7 @@ impl<S> XStreamConn<S> {
         S: AsyncWrite + Unpin,
     {
         while self.write_pos < self.write_buf.len() {
-            let pending = self
-                .write_buf
-                .get(self.write_pos..)
-                .unwrap_or_default();
+            let pending = self.write_buf.get(self.write_pos..).unwrap_or_default();
             let n = ready!(Pin::new(&mut self.inner).poll_write(cx, pending))?;
             if n == 0 {
                 return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
@@ -212,9 +204,8 @@ impl<S: AsyncRead + Unpin> XStreamConn<S> {
                     if n == 0 {
                         return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                     }
-                    self.server_header.extend_from_slice(
-                        read.filled().get(..n).unwrap_or_default(),
-                    );
+                    self.server_header
+                        .extend_from_slice(read.filled().get(..n).unwrap_or_default());
                     got += n;
                     if got >= self.iv_offset {
                         self.handshake = Handshake::Marker { shift: 0 };

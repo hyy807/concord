@@ -128,11 +128,7 @@ pub(super) fn decode_vless(
 
 /// EFAN's `x365://` link: VLESS over XHTTP (stream-one) + REALITY unless the link
 /// spells them out, with the vendor's X365 request framing selected.
-pub(super) fn decode_x365(
-    line: &str,
-    names: &mut HashMap<String, u32>,
-    out: &mut Vec<Map>,
-) {
+pub(super) fn decode_x365(line: &str, names: &mut HashMap<String, u32>, out: &mut Vec<Map>) {
     let Some(mut link) = Link::parse(line) else {
         return;
     };
