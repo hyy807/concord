@@ -561,6 +561,7 @@ fn parse_heysocks(f: &mut Fields<'_>) -> R<HeysocksOpts> {
         xhttp_mode = x.string("mode")?;
     }
     Ok(HeysocksOpts {
+        skip_cert_verify: f.boolean("skip-cert-verify")?,
         server,
         port,
         password,

@@ -38,6 +38,17 @@ pub(crate) struct Config {
     pub(crate) fake_tcp_hex: String,
 }
 
+// Bound input before allocating decoded keys, decoys or handshake buffers.
+pub(crate) fn check_field(s: &str) -> io::Result<()> {
+    if s.len() > 8192 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "xstream: handshake field exceeds 8 KiB",
+        ));
+    }
+    Ok(())
+}
+
 /// Splits `<seed>:<hex>` and validates both halves.
 pub(crate) fn parse_password(password: &str) -> io::Result<(String, String)> {
     let Some((seed, extra_hex)) = password.split_once(':') else {
@@ -46,6 +57,8 @@ pub(crate) fn parse_password(password: &str) -> io::Result<(String, String)> {
             r#"xstream: password must be "<seed>:<hex>""#,
         ));
     };
+    check_field(seed)?;
+    check_field(extra_hex)?;
     let seed = seed.trim().to_string();
     let extra_hex = extra_hex.trim().to_string();
     if seed.is_empty() {
@@ -83,6 +96,8 @@ pub(crate) fn build_first_block(
     config: &Config,
     address: &[u8],
 ) -> io::Result<(Vec<u8>, AesCtr, [u8; 16], usize)> {
+    check_field(&config.fake_tcp_hex)?;
+    check_field(&config.extra_hex)?;
     let extra_key = hex::decode(&config.extra_hex).map_err(|err| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -152,7 +167,7 @@ pub(crate) struct XStreamConn<S> {
     key: [u8; 16],
     iv_offset: usize,
     handshake: Handshake,
-    server_header: Vec<u8>,
+    server_iv: [u8; IV_LENGTH],
     write_buf: Vec<u8>,
     write_pos: usize,
 }
@@ -166,7 +181,7 @@ impl<S> XStreamConn<S> {
             key,
             iv_offset,
             handshake: Handshake::Base { got: 0 },
-            server_header: Vec::new(),
+            server_iv: [0; IV_LENGTH],
             write_buf: Vec::new(),
             write_pos: 0,
         }
@@ -204,12 +219,12 @@ impl<S: AsyncRead + Unpin> XStreamConn<S> {
                     if n == 0 {
                         return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                     }
-                    self.server_header
-                        .extend_from_slice(read.filled().get(..n).unwrap_or_default());
                     got += n;
-                    if got >= self.iv_offset {
-                        self.handshake = Handshake::Marker { shift: 0 };
-                    }
+                    self.handshake = if got >= self.iv_offset {
+                        Handshake::Marker { shift: 0 }
+                    } else {
+                        Handshake::Base { got }
+                    };
                 }
                 Handshake::Marker { mut shift } => {
                     let mut byte = [0u8; 1];
@@ -219,7 +234,7 @@ impl<S: AsyncRead + Unpin> XStreamConn<S> {
                         return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                     }
                     let marker = byte[0];
-                    self.server_header.push(marker);
+                    self.handshake = Handshake::Marker { shift: shift + 1 };
                     if marker == IV_LENGTH as u8 {
                         self.handshake = Handshake::Iv { have: 0 };
                     } else {
@@ -233,26 +248,16 @@ impl<S: AsyncRead + Unpin> XStreamConn<S> {
                     }
                 }
                 Handshake::Iv { mut have } => {
-                    let mut buf = [0u8; IV_LENGTH];
-                    let take = IV_LENGTH.saturating_sub(have);
-                    let mut read = ReadBuf::new(buf.get_mut(..take).unwrap_or_default());
+                    let mut read = ReadBuf::new(self.server_iv.get_mut(have..).unwrap_or_default());
                     ready!(Pin::new(&mut self.inner).poll_read(cx, &mut read))?;
                     let n = read.filled().len();
                     if n == 0 {
                         return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
                     }
-                    self.server_header
-                        .extend_from_slice(read.filled().get(..n).unwrap_or_default());
                     have += n;
+                    self.handshake = Handshake::Iv { have };
                     if have >= IV_LENGTH {
-                        let Some(iv_slice) = self
-                            .server_header
-                            .get(self.server_header.len().saturating_sub(IV_LENGTH)..)
-                        else {
-                            return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
-                        };
-                        let mut iv = [0u8; IV_LENGTH];
-                        iv.copy_from_slice(iv_slice);
+                        let iv = self.server_iv;
                         match AesCtr::new(&self.key, &iv) {
                             Ok(decrypt) => self.decrypt = Some(decrypt),
                             Err(err) => return Poll::Ready(Err(err)),
@@ -299,14 +304,16 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for XStreamConn<S> {
         if data.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let mut buf = Vec::with_capacity(data.len());
-        buf.extend_from_slice(data);
-        this.encrypt.apply(&mut buf);
-        this.write_buf = buf;
+        // Keep at most one bounded ciphertext chunk while the carrier stalls.
+        let n = data.len().min(8192);
+        this.write_buf.reserve_exact(n);
+        this.write_buf
+            .extend_from_slice(data.get(..n).unwrap_or_default());
+        this.encrypt.apply(&mut this.write_buf);
         this.write_pos = 0;
         match this.poll_drain(cx) {
             Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-            _ => Poll::Ready(Ok(data.len())),
+            _ => Poll::Ready(Ok(n)),
         }
     }
 
@@ -333,6 +340,34 @@ mod tests {
 
     use super::*;
 
+    #[tokio::test]
+    async fn fragmented_handshake_and_padding_limit() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for padding in [0, 10, 11] {
+            let (tx, mut peer) = tokio::io::duplex(1);
+            let mut conn =
+                XStreamConn::new(tx, AesCtr::new(&[0; 16], &[0; 16]).unwrap(), [0; 16], 145);
+            let mut packet = vec![0; 145 + padding];
+            packet.push(16);
+            packet.extend_from_slice(&[1; 16]);
+            let mut body = *b"hello";
+            AesCtr::new(&[0; 16], &[1; 16]).unwrap().apply(&mut body);
+            packet.extend_from_slice(&body);
+            let send = tokio::spawn(async move { peer.write_all(&packet).await });
+            let mut out = [0; 5];
+            let result = conn.read_exact(&mut out).await;
+            drop(conn);
+            let sent = send.await.unwrap();
+            if padding > 10 {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+            } else {
+                sent.unwrap();
+                result.unwrap();
+                assert_eq!(&out, b"hello");
+            }
+        }
+    }
+
     #[test]
     fn token_and_key_vectors() {
         let seed = "0011223344556677889900aabbccddee";
@@ -341,6 +376,16 @@ mod tests {
             "1ce911cc17e945f643d97714de79134c"
         );
         assert_eq!(hex::encode(key(seed)), "421650a8b4f04e7d0a0438df62933aef");
+    }
+
+    #[test]
+    fn oversized_handshake_material_is_rejected() {
+        assert!(parse_password(&format!("seed:{}", "aa".repeat(4097))).is_err());
+        let config = Config {
+            fake_tcp_hex: "aa".repeat(4097),
+            ..Config::default()
+        };
+        assert!(build_first_block(&config, &[]).is_err());
     }
 
     #[test]
@@ -381,5 +426,49 @@ mod tests {
         peer.apply(&mut expected);
         encrypt.apply(&mut chunk);
         assert_eq!(chunk, expected);
+    }
+
+    #[tokio::test]
+    async fn stalled_streams() {
+        use tokio::io::AsyncWriteExt;
+        let data = vec![42u8; 1024 * 1024];
+        let mut streams = Vec::new();
+        let mut retained = 0;
+        for _ in 0..64 {
+            let (tx, rx) = tokio::io::duplex(127);
+            let mut conn =
+                XStreamConn::new(tx, AesCtr::new(&[0; 16], &[0; 16]).unwrap(), [0; 16], 145);
+            let n = conn.write(&data).await.unwrap();
+            assert!(n > 0);
+            retained += conn.write_buf.capacity();
+            streams.push((conn, rx));
+        }
+        assert!(retained <= 512 * 1024);
+        assert_eq!(streams.len(), 64);
+    }
+
+    #[tokio::test]
+    async fn bounded_write_under_backpressure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (tx, mut rx) = tokio::io::duplex(127);
+        let enc = AesCtr::new(&[0; 16], &[0; 16]).unwrap();
+        let mut stream = XStreamConn::new(tx, enc, [0; 16], 0);
+        let data = vec![42u8; 1024 * 1024 + 3];
+        let n = stream.write(&data).await.unwrap();
+        assert!(n > 0 && n <= 8192);
+        assert!(stream.write_buf.capacity() <= 8192);
+        let mut wire = vec![0; data.len()];
+        let (sent, received) = tokio::join!(
+            async {
+                stream.write_all(&data[n..]).await?;
+                stream.flush().await
+            },
+            rx.read_exact(&mut wire)
+        );
+        sent.unwrap();
+        received.unwrap();
+        assert!(stream.write_buf.capacity() <= 8192);
+        AesCtr::new(&[0; 16], &[0; 16]).unwrap().apply(&mut wire);
+        assert_eq!(wire, data);
     }
 }

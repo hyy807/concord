@@ -64,6 +64,7 @@ pub(crate) fn build(
 ) -> Result<Arc<dyn Outbound>, BuildError> {
     let (seed, extra_hex) = xstream::parse_password(&opts.password)
         .map_err(|err| BuildError::invalid(err.to_string()))?;
+    xstream::check_field(&opts.fake_net_tcp).map_err(|err| BuildError::invalid(err.to_string()))?;
     let config = Config {
         seed,
         extra_hex,
@@ -86,7 +87,7 @@ pub(crate) fn build(
             } else {
                 opts.alpn.clone()
             },
-            skip_cert_verify: true,
+            skip_cert_verify: opts.skip_cert_verify,
             client_fingerprint: opts.client_fingerprint.clone(),
             ..TlsOpts::default()
         };

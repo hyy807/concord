@@ -364,14 +364,16 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for OneSocksConn<S> {
         if data.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let mut buf = Vec::with_capacity(data.len());
-        buf.extend_from_slice(data);
-        this.encrypt.apply(&mut buf);
-        this.write_buf = buf;
+        // Keep at most one bounded ciphertext chunk while the carrier stalls.
+        let n = data.len().min(8192);
+        this.write_buf.reserve_exact(n);
+        this.write_buf
+            .extend_from_slice(data.get(..n).unwrap_or_default());
+        this.encrypt.apply(&mut this.write_buf);
         this.write_pos = 0;
         match this.poll_drain(cx) {
             Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-            _ => Poll::Ready(Ok(data.len())),
+            _ => Poll::Ready(Ok(n)),
         }
     }
 
@@ -494,5 +496,32 @@ mod tests {
         assert_eq!(header.get(6..22), Some(hmac.as_slice()));
         assert_eq!(header.get(22), Some(&16));
         assert_eq!(header.get(23..39), Some(iv.as_slice()));
+    }
+
+    #[tokio::test]
+    async fn bounded_write_under_backpressure() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (tx, mut rx) = tokio::io::duplex(127);
+        let enc = AesCtr::new(&[0; 16], &[0; 16]).unwrap();
+        let mut stream = OneSocksConn::start(tx, vec![0; 16], [0; 16], enc, &[])
+            .await
+            .unwrap();
+        let data = vec![42u8; 1024 * 1024 + 3];
+        let n = stream.write(&data).await.unwrap();
+        assert!(n > 0 && n <= 8192);
+        assert!(stream.write_buf.capacity() <= 8192);
+        let mut wire = vec![0; data.len()];
+        let (sent, received) = tokio::join!(
+            async {
+                stream.write_all(&data[n..]).await?;
+                stream.flush().await
+            },
+            rx.read_exact(&mut wire)
+        );
+        sent.unwrap();
+        received.unwrap();
+        assert!(stream.write_buf.capacity() <= 8192);
+        AesCtr::new(&[0; 16], &[0; 16]).unwrap().apply(&mut wire);
+        assert_eq!(wire, data);
     }
 }

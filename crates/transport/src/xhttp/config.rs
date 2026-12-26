@@ -50,9 +50,6 @@ pub struct XhttpOptions {
     pub http1: bool,
     /// The TLS layer is REALITY, which makes `auto` pick a streaming mode.
     pub has_reality: bool,
-    /// The device-auth JSON injected as X365 request headers (`X365_AUTH_FILE`
-    /// wins when set; the engine's home directory holds `x365-auth.json`).
-    pub x365_auth_file: Option<std::path::PathBuf>,
 }
 
 /// XMUX: how connections are shared between dials.

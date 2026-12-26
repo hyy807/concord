@@ -21,6 +21,7 @@ pub struct HeysocksOpts {
     pub server: String,
     pub port: u16,
     pub password: String,
+    pub skip_cert_verify: bool,
     pub fake_net_tcp: String,
     pub fake_net_udp: String,
     pub network: String,
