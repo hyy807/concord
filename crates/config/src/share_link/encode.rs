@@ -276,8 +276,9 @@ fn vless(f: Fields<'_>) -> String {
     let mut query = v_share_query(f);
     set_if(&mut query, "flow", f.str("flow"));
     set_if(&mut query, "encryption", f.str("encryption"));
+    let scheme = if f.flag("x365") { "x365" } else { "vless" };
     share_url(
-        "vless",
+        scheme,
         Some(user_text(&f.str("uuid"), None)),
         &host_port(f),
         &query,

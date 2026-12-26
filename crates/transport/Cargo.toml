@@ -34,6 +34,7 @@ aws-lc-rs = { workspace = true }
 sha2 = { workspace = true }
 tracing = { workspace = true }
 scopeguard = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 concord-common = { workspace = true, features = ["io", "fuzzing"] }

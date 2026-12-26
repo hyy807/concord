@@ -77,6 +77,20 @@ struct Trojan {
     ss: Option<SsLayer>,
 }
 
+/// FastUP: with an empty mpw the password is used verbatim; otherwise both sides
+/// must derive `lower_hex(MD5(UTF8(password + mpw)))` or the SHA224 Trojan
+/// authentication will not match.
+fn derive_trojan_password(password: &str, mpw: &str) -> String {
+    if mpw.is_empty() {
+        return password.to_string();
+    }
+    use md5::Digest as _;
+    let mut hasher = md5::Md5::new();
+    hasher.update(password.as_bytes());
+    hasher.update(mpw.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
 pub(crate) fn password_key(password: &str) -> [u8; 56] {
     let digest = Sha224::digest(password.as_bytes());
     let mut out = [0u8; 56];
@@ -301,7 +315,7 @@ pub(crate) fn build(
             def.common.udp,
         ),
         link,
-        key: password_key(&opts.password),
+        key: password_key(&derive_trojan_password(&opts.password, &opts.mpw)),
         ss: ss_layer(opts)?,
     }))
 }

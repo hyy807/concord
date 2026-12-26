@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::plain_url;
 use super::shadowsocks::{decode_ss, decode_ssr};
 use super::urlx::{Link, bracketed, decode_base64_std, decode_base64_url, unique_name};
-use super::v2ray::{decode_trojan, decode_vless, decode_vmess};
+use super::v2ray::{decode_trojan, decode_vless, decode_vmess, decode_x365};
 use crate::Map;
 use crate::error::{ConfigError, Result};
 
@@ -118,6 +118,7 @@ fn decode_line(
         "tuic" => decode_tuic(scheme, line, names, out),
         "trojan" => decode_trojan(scheme, line, names, out),
         "vless" => decode_vless(scheme, line, names, out),
+        "x365" => decode_x365(line, names, out),
         "vmess" => decode_vmess(scheme, body, line, names, out),
         "ss" => decode_ss(scheme, line, names, out),
         "ssr" => decode_ssr(scheme, body, names, out),

@@ -1,5 +1,7 @@
 use indexmap::IndexMap;
 
+use super::private::{AnyTlsTransport, HeysocksOpts, OneSocksOpts, OppaOpts};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IpVersionPref {
     #[default]
@@ -337,6 +339,8 @@ pub struct VlessOpts {
     pub packet_addr: bool,
     pub xudp: bool,
     pub packet_encoding: String,
+    /// Vendor x365 framing over VLESS instead of the standard request header.
+    pub x365: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -351,6 +355,8 @@ pub struct TrojanOpts {
     pub server: String,
     pub port: u16,
     pub password: String,
+    /// FastUP variant: effective password is lower_hex(MD5(password + mpw)).
+    pub mpw: String,
     pub tls: TlsOpts,
     pub transport: Transport,
     pub ss: Option<TrojanSsOpts>,
@@ -430,6 +436,11 @@ pub struct AnyTlsOpts {
     pub port: u16,
     pub password: String,
     pub tls: TlsOpts,
+    /// LightXtreme private authentication overrides the session's 32-byte password hash.
+    pub private_auth: bool,
+    pub platform_marker: u8,
+    /// Vendor carrier: AnyTLS frames inside an XHTTP stream (TLS terminated by the carrier).
+    pub transport: Option<AnyTlsTransport>,
     pub client_metadata: String,
     pub idle_session_check_interval: u32,
     pub idle_session_timeout: u32,
@@ -678,6 +689,9 @@ pub enum ProxyKind {
     ShadowQuic(Box<ShadowQuicOpts>),
     Naive(Box<NaiveOpts>),
     EasyTier(Box<super::EasyTierOpts>),
+    Heysocks(Box<HeysocksOpts>),
+    OneSocks(Box<OneSocksOpts>),
+    Oppa(Box<OppaOpts>),
 }
 
 impl ProxyKind {
@@ -708,6 +722,9 @@ impl ProxyKind {
             ProxyKind::ShadowQuic(_) => "shadowquic",
             ProxyKind::Naive(_) => "naive",
             ProxyKind::EasyTier(_) => "easytier",
+            ProxyKind::Heysocks(_) => "heysocks",
+            ProxyKind::OneSocks(_) => "onesocks",
+            ProxyKind::Oppa(_) => "oppa",
         }
     }
 
@@ -739,6 +756,9 @@ impl ProxyKind {
             ProxyKind::Ssh(o) => Some((&o.server, o.port)),
             ProxyKind::ShadowQuic(o) => Some((&o.server, o.port)),
             ProxyKind::Naive(o) => Some((&o.server, o.port)),
+            ProxyKind::Heysocks(o) => Some((&o.server, o.port)),
+            ProxyKind::OneSocks(o) => Some((&o.server, o.port)),
+            ProxyKind::Oppa(o) => Some((&o.server, o.port)),
         }
     }
 }

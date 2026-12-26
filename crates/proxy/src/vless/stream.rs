@@ -44,6 +44,64 @@ pub(crate) fn request_header(
     Ok(out)
 }
 
+/// The vendor X365 request framing:
+/// `"X365" | version(1) | cmd | uuid(16) | port(2) | [addrType | addr] | payload`,
+/// where `addrType | addr` uses VLESS/VMess address types (IPv4 1, domain 2
+/// with its length prefix, IPv6 3), not the SOCKS5 layout. `X365_VARIANT` keeps
+/// the reference implementation's experimental bit switches (1: force the UDP
+/// command, 2: little-endian port, 4: ASCII uuid).
+pub(crate) fn x365_request_header(
+    user: &[u8; 16],
+    command: u8,
+    dst: &Address,
+) -> io::Result<Vec<u8>> {
+    let variant: u32 = std::env::var("X365_VARIANT")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    let mux = command == CMD_MUX;
+    let command = if command == CMD_TCP && variant & 1 == 0 {
+        CMD_TCP
+    } else {
+        CMD_UDP
+    };
+    let mut out = Vec::with_capacity(5 + 16 + 2 + 1 + 257);
+    out.extend_from_slice(b"X365");
+    out.push(1);
+    out.push(command);
+    if variant & 4 != 0 {
+        out.extend_from_slice(uuid_text(user).as_bytes());
+    } else {
+        out.extend_from_slice(user);
+    }
+    let port = dst.port();
+    if variant & 2 != 0 {
+        out.extend_from_slice(&port.to_le_bytes());
+    } else {
+        out.extend_from_slice(&port.to_be_bytes());
+    }
+    if !mux {
+        // Go writes `dst.AddrType` and `dst.Addr` where the type comes from
+        // `vless.Atyp*` (1/2/3), i.e. the VMess/VLESS encoding without its
+        // leading port. `VMESS.write` yields `[port][atyp][addr]`.
+        let mut wire = Vec::new();
+        VMESS.write(dst, &mut wire)?;
+        out.extend_from_slice(wire.get(2..).unwrap_or_default());
+    }
+    Ok(out)
+}
+
+fn uuid_text(user: &[u8; 16]) -> String {
+    let mut text = String::with_capacity(36);
+    for (index, byte) in user.iter().enumerate() {
+        if matches!(index, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        text.push_str(&format!("{byte:02x}"));
+    }
+    text
+}
+
 enum Response {
     Head { buf: [u8; 2], have: usize },
     Skip(usize),
@@ -76,6 +134,63 @@ pub(crate) fn response_skip<S>(inner: S) -> HeadRead<S, ResponseHead> {
             },
         },
     )
+}
+
+/// Reads and validates the 5-byte `"X365" | status` response head.
+pub(crate) struct X365ResponseHead {
+    buf: [u8; 5],
+    have: usize,
+    done: bool,
+}
+
+pub(crate) fn response_skip_x365<S>(inner: S) -> HeadRead<S, X365ResponseHead> {
+    HeadRead::new(
+        inner,
+        X365ResponseHead {
+            buf: [0; 5],
+            have: 0,
+            done: false,
+        },
+    )
+}
+
+impl ReadLayer for X365ResponseHead {
+    fn poll_read<R: AsyncRead + Unpin + ?Sized>(
+        &mut self,
+        inner: &mut R,
+        cx: &mut Context<'_>,
+        out: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        loop {
+            if self.done {
+                return Pin::new(&mut *inner).poll_read(cx, out);
+            }
+            let mut read = ReadBuf::new(self.buf.get_mut(self.have..).unwrap_or_default());
+            ready!(Pin::new(&mut *inner).poll_read(cx, &mut read))?;
+            let n = read.filled().len();
+            if n == 0 {
+                return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+            }
+            self.have += n;
+            if self.have == 5 {
+                if self.buf.get(..4) != Some(b"X365".as_slice()) {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "x365: bad magic",
+                    )));
+                }
+                if let Some(&status) = self.buf.get(4)
+                    && status != 0
+                {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("x365: server status 0x{status:02x}"),
+                    )));
+                }
+                self.done = true;
+            }
+        }
+    }
 }
 
 impl ReadLayer for ResponseHead {
@@ -1053,5 +1168,69 @@ mod tests {
             }
         }
         assert_eq!(payloads, vec![b"AAAA".to_vec(), b"BBBB".to_vec()]);
+    }
+}
+
+#[cfg(test)]
+mod x365_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, reason = "test code")]
+
+    use super::*;
+
+    #[test]
+    fn x365_header_uses_vless_address_types() {
+        let user = [0xab; 16];
+        let domain = Address::new("example.com", 443);
+        let header = x365_request_header(&user, CMD_TCP, &domain).unwrap();
+        let mut expected = Vec::new();
+        expected.extend_from_slice(b"X365");
+        expected.extend_from_slice(&[1, CMD_TCP]);
+        expected.extend_from_slice(&user);
+        expected.extend_from_slice(&443u16.to_be_bytes());
+        expected.push(2);
+        expected.push(11);
+        expected.extend_from_slice(b"example.com");
+        assert_eq!(header, expected);
+
+        let v4 = x365_request_header(&user, CMD_TCP, &Address::new("1.2.3.4", 80)).unwrap();
+        assert_eq!(v4.get(24), Some(&1));
+        assert_eq!(v4.get(25..29), Some([1, 2, 3, 4].as_slice()));
+        assert_eq!(v4.len(), 29);
+
+        let v6 = x365_request_header(&user, CMD_TCP, &Address::new("::1", 443)).unwrap();
+        assert_eq!(v6.get(24), Some(&3));
+        assert_eq!(v6.len(), 25 + 16);
+    }
+
+    #[test]
+    fn x365_mux_skips_address() {
+        let user = [0x11; 16];
+        let header = x365_request_header(&user, CMD_MUX, &Address::new("example.com", 53)).unwrap();
+        assert_eq!(header.len(), 4 + 1 + 1 + 16 + 2);
+        assert_eq!(header.get(4), Some(&1));
+        assert_eq!(header.get(5), Some(&CMD_UDP));
+    }
+
+    #[tokio::test]
+    async fn response_head_checks_magic_and_status() {
+        use tokio::io::AsyncReadExt;
+
+        let (mut writer, reader) = tokio::io::duplex(32);
+        let mut stream = response_skip_x365(reader);
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            writer.write_all(b"X365\x00\xaa").await.unwrap();
+        });
+        let mut out = [0u8; 1];
+        stream.read_exact(&mut out).await.unwrap();
+        assert_eq!(out, [0xaa]);
+
+        let (mut writer, reader) = tokio::io::duplex(32);
+        let mut stream = response_skip_x365(reader);
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            writer.write_all(b"X365\x01").await.unwrap();
+        });
+        assert!(stream.read_exact(&mut out).await.is_err());
     }
 }

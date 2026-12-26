@@ -10,7 +10,7 @@ use super::config::{
     PLACEMENT_QUERY, PLACEMENT_QUERY_IN_HEADER, Settings, XhttpOptions, normalized_path,
 };
 use super::padding;
-use crate::http1::{HeaderMap, escape_path, query_escape};
+use crate::http1::{HeaderMap, escape_path, query_escape, query_unescape};
 
 /// A request before it meets a transport. The path is the decoded one, as in
 /// Go's `url.URL`, and is escaped when written.
@@ -109,16 +109,38 @@ pub(crate) struct RequestFactory {
     settings: Settings,
     browser: Browser,
     path: String,
+    query: Vec<(String, String)>,
+}
+
+/// The query part of a configured `path` (`/x?ed=2048`), as Go's
+/// `NormalizedQuery` keeps it: every request carries these parameters.
+fn parse_path_query(raw: &str) -> Vec<(String, String)> {
+    raw.split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter_map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = query_unescape(key).ok()?;
+            let key = String::from_utf8(key).ok()?;
+            let value = query_unescape(value).ok()?;
+            Some((key, String::from_utf8_lossy(&value).into_owned()))
+        })
+        .collect()
 }
 
 impl RequestFactory {
-    pub fn new(opts: XhttpOptions, settings: Settings, browser: Browser) -> RequestFactory {
+    pub fn new(mut opts: XhttpOptions, settings: Settings, browser: Browser) -> RequestFactory {
+        let (base_path, query) = match opts.path.split_once('?') {
+            Some((base, query)) => (base.to_string(), parse_path_query(query)),
+            None => (opts.path.clone(), Vec::new()),
+        };
+        opts.path = base_path;
         let path = normalized_path(&opts, &settings);
         RequestFactory {
             opts,
             settings,
             browser,
             path,
+            query,
         }
     }
 
@@ -133,6 +155,12 @@ impl RequestFactory {
         }
         self.browser.apply_fetch_defaults(&mut headers);
         headers
+    }
+
+    fn apply_base_query(&self, req: &mut Built) {
+        for (key, value) in &self.query {
+            req.query.insert(key.clone(), value.clone());
+        }
     }
 
     fn apply_padding(&self, req: &mut Built) {
@@ -195,6 +223,7 @@ impl RequestFactory {
             self.path.clone(),
             self.base_headers(),
         );
+        self.apply_base_query(&mut req);
         self.apply_padding(&mut req);
         self.apply_meta(&mut req, session, "");
         if streaming_body && !self.opts.no_grpc_header {
@@ -218,6 +247,7 @@ impl RequestFactory {
             self.path.clone(),
             self.base_headers(),
         );
+        self.apply_base_query(&mut req);
         let mut body = Vec::new();
         if placement == PLACEMENT_BODY || placement == PLACEMENT_AUTO {
             body = data;
@@ -358,6 +388,18 @@ mod tests {
         assert_eq!(req.headers.get("X-Session"), Some("sess"));
         assert_eq!(req.headers.get("Cookie"), Some("x_seq=3"));
         assert!(req.headers.get("Referer").is_none());
+    }
+
+    #[test]
+    fn query_in_the_configured_path_rides_every_request() {
+        let mut opts = base();
+        opts.path = "/x?ed=2048&a=b%20c".into();
+        let f = factory(opts);
+        let req = f.stream_request("POST", "", true);
+        assert_eq!(req.path, "/x/");
+        assert_eq!(req.path_and_query(), "/x/?a=b+c&ed=2048");
+        let (req, _) = f.packet_request("s", 1, vec![1]).unwrap();
+        assert_eq!(req.path_and_query(), "/x/s/1?a=b+c&ed=2048");
     }
 
     #[test]

@@ -22,7 +22,7 @@ use async_trait::async_trait;
 use concord_common::{
     Address, BoxStream, DialCx, Outbound, OutboundInfo, OutboundKind, PacketSession,
 };
-use concord_config::proxy::{AnyTlsOpts, ProxyDef};
+use concord_config::proxy::{AnyTlsOpts, ProxyDef, Transport, XhttpOpts};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
@@ -31,7 +31,8 @@ use self::pool::Pool;
 use self::session::{ClientSession, Session};
 use crate::addr_codec::SOCKS;
 use crate::ctx::{BuildCtx, BuildError};
-use crate::link::simple_link;
+use crate::lightxtreme;
+use crate::link::{Flavor, LinkSpec, build_link, simple_link};
 use crate::node::Link;
 use crate::session_slot::overtaken;
 use crate::uot;
@@ -174,9 +175,81 @@ fn build_node(
 ) -> Result<Arc<AnyTls>, BuildError> {
     let mut tls = opts.tls.clone();
     tls.enabled = true;
-    let link = simple_link(def, &opts.server, opts.port, &tls, ctx)?;
-    let mut password = [0u8; 32];
-    password.copy_from_slice(&Sha256::digest(opts.password.as_bytes()));
+    let link = match &opts.transport {
+        Some(tr) => {
+            // Vendor carrier nodes put AnyTLS frames inside an XHTTP stream; the
+            // carrier terminates TLS, so AnyTLS must not handshake again. The
+            // session's first block (password hash, or the LightXtreme AUTH block
+            // when private_auth is on) rides the carrier stream unchanged.
+            if tr.kind != "xhttp" {
+                return Err(BuildError::invalid(
+                    "anytls: only transport type xhttp is implemented",
+                ));
+            }
+            let mut xhttp = XhttpOpts {
+                path: tr.path.clone(),
+                host: tr.host.clone(),
+                mode: tr.mode.clone(),
+                headers: tr.headers.clone(),
+                ..XhttpOpts::default()
+            };
+            if !tr.obfs_key.is_empty() {
+                // The vendor spells Xray's padding key as obfs_key.
+                xhttp.x_padding_key = tr.obfs_key.clone();
+                xhttp.x_padding_obfs_mode = true;
+            }
+            if let Some(download) = &tr.download {
+                let mut d = (**download).clone();
+                if d.server.is_none() {
+                    d.server = Some(if tls.server_name.is_empty() {
+                        opts.server.clone()
+                    } else {
+                        tls.server_name.clone()
+                    });
+                }
+                if d.port.is_none() {
+                    d.port = Some(443);
+                }
+                if d.tls.is_none() {
+                    d.tls = Some(true);
+                }
+                if d.server_name.is_none() {
+                    d.server_name = d.server.clone();
+                }
+                if d.path.is_none() {
+                    d.path = Some(tr.path.clone());
+                }
+                if d.host.is_none() {
+                    d.host = d.server_name.clone();
+                }
+                if d.skip_cert_verify.is_none() {
+                    d.skip_cert_verify = Some(tls.skip_cert_verify);
+                }
+                if d.client_fingerprint.is_none() {
+                    d.client_fingerprint = Some(tls.client_fingerprint.clone());
+                }
+                xhttp.download = Some(Box::new(d));
+            }
+            let transport = Transport::Xhttp(Box::new(xhttp));
+            build_link(
+                LinkSpec {
+                    def,
+                    server: &opts.server,
+                    port: opts.port,
+                    tls: &tls,
+                    transport: &transport,
+                    flavor: Flavor::Vless,
+                },
+                ctx,
+            )?
+        }
+        None => simple_link(def, &opts.server, opts.port, &tls, ctx)?,
+    };
+    let password: [u8; 32] = if opts.private_auth {
+        lightxtreme::auth(&opts.password, opts.platform_marker)
+    } else {
+        Sha256::digest(opts.password.as_bytes()).into()
+    };
     Ok(Arc::new(AnyTls {
         info: link.egress.info(
             OutboundKind::AnyTls,

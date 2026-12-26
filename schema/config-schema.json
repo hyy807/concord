@@ -537,7 +537,10 @@
       "rematch",
       "gost-relay",
       "naive",
-      "easytier"
+      "easytier",
+      "heysocks",
+      "onesocks",
+      "oppa"
     ],
     "t2": [
       "tailscale",

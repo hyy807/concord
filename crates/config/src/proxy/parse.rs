@@ -21,6 +21,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use indexmap::IndexMap;
 use serde_json::Value;
 
+use super::private::*;
 use super::types::*;
 use crate::Map;
 use crate::error::{ConfigError, Result};
@@ -54,6 +55,9 @@ pub const T1_PROXY_TYPES: &[&str] = &[
     "gost-relay",
     "naive",
     "easytier",
+    "heysocks",
+    "onesocks",
+    "oppa",
 ];
 pub const T2_PROXY_TYPES: &[&str] = &["tailscale", "zerotier", "sudoku", "trusttunnel"];
 
@@ -191,6 +195,12 @@ fn parse_typed(
     type_name: &str,
     caps: &Capabilities,
 ) -> R<(ProxyKind, CommonOpts, Option<SmuxOpts>)> {
+    let type_name = match type_name {
+        "heysocks" | "heysocks-xhttp" | "xstream" | "xhttp" | "just4test" => "heysocks",
+        "onesocks" | "os" => "onesocks",
+        "oppa" | "sslhop" => "oppa",
+        other => other,
+    };
     if T2_PROXY_TYPES.contains(&type_name) {
         return quarantine(if type_name == "tailscale" {
             "proxy type 'tailscale' is not supported; use 'mesh.tailscale' instead".into()
@@ -247,6 +257,9 @@ fn parse_typed(
         "ssh" => ProxyKind::Ssh(parse_ssh(f)?),
         "shadowquic" => ProxyKind::ShadowQuic(Box::new(parse_shadowquic(f)?)),
         "naive" => ProxyKind::Naive(Box::new(naive::parse(f, caps)?)),
+        "heysocks" => ProxyKind::Heysocks(Box::new(parse_heysocks(f)?)),
+        "onesocks" => ProxyKind::OneSocks(Box::new(parse_onesocks(f)?)),
+        "oppa" => ProxyKind::Oppa(Box::new(parse_oppa(f)?)),
         "easytier" => ProxyKind::EasyTier(Box::new(easytier::parse(f)?)),
         _ => return quarantine(format!("unknown proxy type '{type_name}'")),
     };
@@ -336,6 +349,7 @@ fn parse_vless(f: &mut Fields<'_>, caps: &Capabilities) -> R<VlessOpts> {
         packet_addr,
         xudp,
         packet_encoding,
+        x365: f.boolean("x365")?,
     })
 }
 
@@ -363,6 +377,7 @@ fn parse_trojan(f: &mut Fields<'_>, caps: &Capabilities) -> R<TrojanOpts> {
         server,
         port,
         password,
+        mpw: f.string("mpw")?,
         tls,
         transport,
         ss,
@@ -481,6 +496,15 @@ fn parse_anytls(f: &mut Fields<'_>, caps: &Capabilities) -> R<AnyTlsOpts> {
     tls.jls = jls_opts(f)?;
     tls.enabled = true;
     tls.shadow_tls = shadow_tls_layer(f)?.flatten();
+    let private_auth = f.boolean("private-auth")?;
+    let marker = f.loose::<u16>("platform-marker", 0)?;
+    if marker > u16::from(u8::MAX) {
+        return quarantine("platform-marker out of range");
+    }
+    let transport = match f.sub("transport")? {
+        Some(mut t) => Some(parse_anytls_transport(&mut t)?),
+        None => None,
+    };
     // mihomo reads these as int; a negative one acts as unset.
     let mut non_negative =
         |key: &str| -> R<u32> { Ok(u32::try_from(f.i64(key)?.max(0)).unwrap_or(u32::MAX)) };
@@ -492,8 +516,127 @@ fn parse_anytls(f: &mut Fields<'_>, caps: &Capabilities) -> R<AnyTlsOpts> {
         port,
         password,
         tls,
+        private_auth,
+        platform_marker: marker as u8,
+        transport,
         client_metadata: f.string("client-metadata")?,
         disable_reuse: f.boolean("disable-reuse")?,
+    })
+}
+
+fn parse_anytls_transport(t: &mut Fields<'_>) -> R<AnyTlsTransport> {
+    let download = match t.sub("download")? {
+        Some(mut d) => {
+            let headers = if d.has("headers") {
+                Some(headers(&mut d, "headers")?)
+            } else {
+                None
+            };
+            let alpn = if d.has("alpn") {
+                Some(d.strings("alpn")?)
+            } else {
+                None
+            };
+            Some(Box::new(XhttpDownload {
+                path: d.opt_string("path")?,
+                host: d.opt_string("host")?,
+                headers,
+                reuse: None,
+                server: d.opt_string("server")?,
+                port: d.opt_u16("port")?,
+                tls: d.opt_bool("tls")?,
+                alpn,
+                reality: None,
+                jls: None,
+                skip_cert_verify: d.opt_bool("skip-cert-verify")?,
+                name_cert_verify: d.opt_string("name-cert-verify")?,
+                fingerprint: d.opt_string("fingerprint")?,
+                certificate: d.opt_string("certificate")?,
+                private_key: d.opt_string("private-key")?,
+                server_name: d.opt_string("servername")?.or(d.opt_string("server-name")?),
+                client_fingerprint: d.opt_string("client-fingerprint")?,
+                ech: None,
+                shadow_tls: None,
+            }))
+        }
+        None => None,
+    };
+    Ok(AnyTlsTransport {
+        kind: t.string("type")?,
+        path: t.string("path")?,
+        host: t.string("host")?,
+        mode: t.string("mode")?,
+        headers: headers(t, "headers")?,
+        obfs_key: t.string("obfs-key")?,
+        download,
+    })
+}
+
+fn parse_heysocks(f: &mut Fields<'_>) -> R<HeysocksOpts> {
+    let (server, port) = server_port(f)?;
+    let password = f.req_string("password")?;
+    let mut fake_net_tcp = f.string("fake-net-tcp")?;
+    let mut fake_net_udp = String::new();
+    if let Some(mut n) = f.sub("fake-net")? {
+        let tcp = n.string("tcp")?;
+        fake_net_udp = n.string("udp")?;
+        if !tcp.is_empty() {
+            fake_net_tcp = tcp;
+        }
+    }
+    let mut xhttp_host = String::new();
+    let mut xhttp_path = String::new();
+    let mut xhttp_mode = String::new();
+    let mut has_xhttp = false;
+    if let Some(mut x) = f.sub("xhttp-opts")? {
+        has_xhttp = true;
+        xhttp_host = x.string("host")?;
+        xhttp_path = x.string("path")?;
+        xhttp_mode = x.string("mode")?;
+    }
+    Ok(HeysocksOpts {
+        skip_cert_verify: f.boolean("skip-cert-verify")?,
+        server,
+        port,
+        password,
+        fake_net_tcp,
+        fake_net_udp,
+        network: f.string("network")?,
+        servername: f.string("servername")?,
+        cipher: f.string("cipher")?,
+        padding_len: f.string("padding-len")?,
+        alpn: f.strings("alpn")?,
+        sni: f.string("sni")?,
+        client_fingerprint: f.string("client-fingerprint")?,
+        xhttp_host,
+        xhttp_path,
+        xhttp_mode,
+        has_xhttp,
+    })
+}
+
+fn parse_onesocks(f: &mut Fields<'_>) -> R<OneSocksOpts> {
+    let (server, port) = server_port(f)?;
+    Ok(OneSocksOpts {
+        server,
+        port,
+        password: f.req_string("password")?,
+        cipher: f.string("cipher")?,
+        padding_len: f.string("padding-len")?,
+    })
+}
+
+fn parse_oppa(f: &mut Fields<'_>) -> R<OppaOpts> {
+    let (server, port) = server_port(f)?;
+    let password = f.req_string("password")?;
+    // Matches the reference client's fixed-length check at build time.
+    Ok(OppaOpts {
+        server,
+        port,
+        password,
+        sni: f.string("sni")?,
+        verify_cert: f.boolean("verify-cert")?,
+        alpn: f.strings("alpn")?,
     })
 }
 
@@ -699,6 +842,36 @@ mod tests {
 
     fn error(value: Value) -> String {
         parse(value).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn private_protocol_options_survive_parsing() {
+        let node = |mut opts: Value| {
+            opts["name"] = json!("test");
+            opts["server"] = json!("example.org");
+            opts["port"] = json!(443);
+            opts["password"] = json!("0123456789abcdef0123456789abcdef");
+            def(opts).kind
+        };
+        for (alias, expected) in [
+            ("xstream", "heysocks"),
+            ("os", "onesocks"),
+            ("sslhop", "oppa"),
+        ] {
+            assert_eq!(node(json!({"type":alias})).type_name(), expected);
+        }
+        assert!(
+            matches!(node(json!({"type":"vless", "uuid":"00000000-0000-4000-8000-000000000001", "x365":true})), ProxyKind::Vless(o) if o.x365)
+        );
+        assert!(
+            matches!(node(json!({"type":"trojan", "mpw":"test"})), ProxyKind::Trojan(o) if o.mpw == "test")
+        );
+        assert!(
+            matches!(node(json!({"type":"anytls", "private-auth":true,"platform-marker":9})), ProxyKind::AnyTls(o) if o.private_auth && o.platform_marker == 9)
+        );
+        assert!(
+            matches!(node(json!({"type":"anytls", "transport":{"type":"xhttp", "path":"/test"}})), ProxyKind::AnyTls(o) if o.transport.as_ref().is_some_and(|t| t.path == "/test"))
+        );
     }
 
     #[test]

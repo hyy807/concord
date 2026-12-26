@@ -33,6 +33,9 @@ fn minimal(kind: &str) -> Value {
         "ssh" => json!({"username": "u", "password": "p"}),
         "mieru" => json!({"transport": "TCP", "username": "u", "password": "p"}),
         "easytier" => json!({"network-name": "n", "peers": ["tcp://127.0.0.1:1"]}),
+        "heysocks" => json!({"password": "seed:00"}),
+        "onesocks" => json!({"password": "p"}),
+        "oppa" => json!({"password": "0123456789abcdef0123456789abcdef"}),
         _ => json!({}),
     };
     let mut merged = base;

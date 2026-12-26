@@ -374,7 +374,8 @@ pub(crate) fn build_link(spec: LinkSpec<'_>, ctx: &BuildCtx) -> Result<Link, Bui
             Some(layer)
         }
         Transport::Xhttp(xhttp) => {
-            let layer = xhttp_layer(xhttp, tls, &egress, (server, port), ctx)?;
+            let x365 = matches!(&def.kind, concord_config::proxy::ProxyKind::Vless(v) if v.x365);
+            let layer = xhttp_layer(xhttp, tls, &egress, (server, port), ctx, x365)?;
             Some(layer)
         }
     };
@@ -607,12 +608,48 @@ fn xhttp_download_tls(tls: &TlsOpts, ds: &XhttpDownloadOpts) -> TlsOpts {
     side
 }
 
+// Load once per X365 link, never on ordinary XHTTP requests or per packet.
+fn x365_headers(ctx: &BuildCtx, out: &mut Vec<(String, String)>) {
+    const LIMIT: u64 = 8192;
+    let bytes = if let Some(path) = std::env::var_os("X365_AUTH_FILE") {
+        std::fs::File::open(path)
+            .and_then(|f| concord_common::budget::read_to_vec_bounded(f, LIMIT))
+    } else if let Some(home) = &ctx.home {
+        home.read_bounded("x365-auth.json", LIMIT)
+    } else {
+        return;
+    };
+    let Ok(bytes) = bytes else { return };
+    append_device_headers(&bytes, out);
+}
+
+fn append_device_headers(bytes: &[u8], out: &mut Vec<(String, String)>) {
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+        return;
+    };
+    for (key, name) in [
+        ("did", "x-did"),
+        ("sig", "x-sig"),
+        ("auth", "authorization"),
+        ("ip", "x-client-ip"),
+    ] {
+        if let Some(v) = value.get(key).and_then(serde_json::Value::as_str)
+            && !v.is_empty()
+            && !v.chars().any(char::is_control)
+        {
+            out.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
+            out.push((name.to_owned(), v.to_owned()));
+        }
+    }
+}
+
 fn xhttp_layer(
     opts: &XhttpOpts,
     tls: &TlsOpts,
     egress: &Egress,
     (server, port): (&str, u16),
     ctx: &BuildCtx,
+    x365: bool,
 ) -> Result<Layer, BuildError> {
     let (dial, http1) = xhttp_dial(
         egress,
@@ -652,11 +689,15 @@ fn xhttp_layer(
             })
         })
         .transpose()?;
+    let mut request_headers = headers(&opts.headers);
+    if x365 {
+        x365_headers(ctx, &mut request_headers);
+    }
     let options = XhttpOptions {
         host: request_host(&opts.host, &tls.server_name, server),
         path: opts.path.clone(),
         mode: opts.mode.clone(),
-        headers: headers(&opts.headers),
+        headers: request_headers,
         no_grpc_header: opts.no_grpc_header,
         x_padding_bytes: opts.x_padding_bytes.clone(),
         x_padding_obfs_mode: opts.x_padding_obfs_mode,
@@ -708,6 +749,16 @@ mod tests {
     use tokio::sync::Barrier;
 
     use super::{Flavor, LinkSpec, build_link};
+
+    #[test]
+    fn device_headers_reject_injection_and_replace_case_insensitively() {
+        let mut out = vec![("Authorization".into(), "old".into())];
+        super::append_device_headers(br#"{"auth":"new","did":"bad\r\nheader"}"#, &mut out);
+        assert_eq!(
+            out,
+            vec![(String::from("authorization"), String::from("new"))]
+        );
+    }
     use crate::node::Link;
     use crate::testing::test_env_with;
     use crate::{BuildCtx, build_outbound};
