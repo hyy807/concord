@@ -429,6 +429,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stalled_streams() {
+        use tokio::io::AsyncWriteExt;
+        let data = vec![42u8; 1024 * 1024];
+        let mut streams = Vec::new();
+        let mut retained = 0;
+        for _ in 0..64 {
+            let (tx, rx) = tokio::io::duplex(127);
+            let mut conn =
+                XStreamConn::new(tx, AesCtr::new(&[0; 16], &[0; 16]).unwrap(), [0; 16], 145);
+            let n = conn.write(&data).await.unwrap();
+            assert!(n > 0);
+            retained += conn.write_buf.capacity();
+            streams.push((conn, rx));
+        }
+        assert!(retained <= 512 * 1024);
+        assert_eq!(streams.len(), 64);
+    }
+
+    #[tokio::test]
     async fn bounded_write_under_backpressure() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (tx, mut rx) = tokio::io::duplex(127);

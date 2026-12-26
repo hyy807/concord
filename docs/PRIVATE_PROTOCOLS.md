@@ -20,7 +20,11 @@ core; underscore spellings fold to hyphenated ones (`private_auth` =
 
 The XHTTP client injects `x-did`, `x-sig`, `Authorization` and `x-client-ip`
 from the JSON file `X365_AUTH_FILE` (when set), else `<home>/x365-auth.json`.
-Missing fields send no header; an unreadable file leaves the request untouched.
+Only X365 links read these fields, at link construction. Reload the profile after changing them.
+Missing, unreadable or oversized (>8 KiB) files leave headers untouched.
+Heysocks over XHTTP verifies certificates by default and honors `skip-cert-verify`.
+XStream seed, extra hex and decoy hex fields are each limited to 8192 bytes.
+OneSocks and XStream stage at most 8 KiB of ciphertext per writer under backpressure.
 
 ## Tests
 
