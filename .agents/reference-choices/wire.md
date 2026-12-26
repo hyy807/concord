@@ -6,6 +6,15 @@ tunables. `module::*` covers every constant in that module and its submodules th
 
 | Item or module | Spec |
 |---|---|
+| `proxy::lightxtreme::DEFAULT_PLATFORM_MARKER` | LightXtreme AUTH default platform digit 3 in the timestamp field (`crates/proxy/src/lightxtreme.rs:5`, `:35`). |
+| `proxy::onesocks::IV_SIZE` | OneSocks header ends with the 16-byte AES-CTR IV (`crates/proxy/src/onesocks.rs:276`). |
+| `proxy::onesocks::HEADER_HMAC_SIZE` | OneSocks header carries a 16-byte tag after padding (`crates/proxy/src/onesocks.rs:295`). |
+| `proxy::onesocks::FRAME_MAGIC` | OneSocks frame discriminator 0x01, written and checked at `crates/proxy/src/onesocks.rs:136` and `:269`. |
+| `proxy::oppa::PASSWORD_SIZE` | Oppa raw 32-byte credential (`docs/PRIVATE_PROTOCOLS.md:14`). |
+| `proxy::oppa::COMMAND_TCP` | Oppa request opcode 0x01 selects TCP (`crates/proxy/src/oppa.rs:32`). |
+| `proxy::oppa::COMMAND_UDP` | Oppa request opcode 0x02 selects UDP over TLS (`crates/proxy/src/oppa.rs:33`). |
+| `proxy::xstream::FAKE_HEADER_LENGTH` | XStream prefix occupies the first 128 bytes before the tag (`crates/proxy/src/xstream.rs:128`). |
+| `proxy::xstream::IV_LENGTH` | XStream handshake carries a 16-byte AES-CTR IV after the extra key (`crates/proxy/src/xstream.rs:107`). |
 | `dns::lru::*` | ARC algorithm list tag (ghost list B1 of Megiddo-Modha ARC), an index not a tunable; ARC algorithm list tag (ghost list B2), an index not a tunable; Sentinel index (usize::MAX) for an absent linked-list node, not a tunable; ARC algorithm list tag (recency list T1), an index not a tunable; ARC algorithm list tag (frequency list T2), an index not a tunable |
 | `tunnel::usage::SLOT_SECONDS` | 900 s, the slot of `usage.take` entries on Concord's host wire format: UTC offsets in the IANA time zone database are whole multiples of 15 minutes (`zone1970.tab`, as `Asia/Kathmandu` +05:45), so a host regroups slots into any local hour or day |
 | `tunnel::smart::TLS_RECORD` | TLS record content type handshake = 22 (RFC 8446 §5.1, RFC 5246 §6.2.1), the first byte a TLS client sends |

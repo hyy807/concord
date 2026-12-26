@@ -2,6 +2,8 @@
 
 | Item | Value | Basis | Citation or derivation |
 |---|---|---|---|
+| `proxy::link::x365_headers::LIMIT` | 8192 | O | The X365 auth file contract (`docs/PRIVATE_PROTOCOLS.md:24`) ignores files over 8 KiB; bound both read paths to 8 × 1024 bytes before decoding JSON. |
+| `proxy::oppa::MAX_UDP_BODY` | 2048 | O | The Oppa compatibility limit (`docs/PRIVATE_PROTOCOLS.md:33`) applies to the entire UDP body, including channel and destination, on both encode and decode. |
 | `proxy::server::ss::UDP_SESSION_IDLE` | 300 s | B | mihomo `v1.19.33` gives its Shadowsocks services `sing.UDPTimeout` = 5 min (`listener/sing/sing.go:32`, passed at `listener/sing_shadowsocks/server.go:58`) as their UDP session expiry; same value. |
 | `proxy::server::vmess::WINDOW` | 120 s | B | sing-vmess `v0.2.5` accepts timestamps within 120 s of its clock (`service.go:211`); same value. Each AuthID is kept until its timestamp is more than this behind the clock. |
 | `proxy::server::tuic::MAX_IDLE` | 15 s | B | mihomo's TUIC server `max-idle-time` 15000 ms when unset (`listener/tuic/server.go:90-92`). |
