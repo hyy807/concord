@@ -10,6 +10,8 @@ pub struct HostProfile {
     /// Which platform's rules a profile is read and reported by, and what `core.hello` names.
     pub platform: Platform,
     pub tun: TunOwner,
+    /// Permit the separate TCP/UDP dns.listen service, independent of the internal resolver.
+    pub dns_listener: bool,
     pub loopback_guard: bool,
     pub can_set_clock: bool,
     /// Whether a profile's `mitm` section may run. Where it may not, the section is read and
@@ -124,6 +126,7 @@ impl HostProfile {
         HostProfile {
             platform: Platform::TARGET,
             tun: TunOwner::Core,
+            dns_listener: true,
             loopback_guard: true,
             can_set_clock: true,
             mitm: true,
@@ -136,6 +139,7 @@ impl HostProfile {
         HostProfile {
             platform: Platform::Android,
             tun: TunOwner::Host,
+            dns_listener: true,
             loopback_guard: false,
             can_set_clock: false,
             mitm: true,
@@ -159,6 +163,7 @@ impl HostProfile {
         HostProfile {
             platform: Platform::Ios,
             tun: TunOwner::Host,
+            dns_listener: true,
             loopback_guard: false,
             can_set_clock: false,
             mitm: false,

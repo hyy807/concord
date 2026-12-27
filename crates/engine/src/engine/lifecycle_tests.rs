@@ -508,6 +508,53 @@ async fn a_kept_alive_mitm_session_releases_the_replaced_runtime() {
 }
 
 #[tokio::test]
+async fn ios_app_leaves_dns_port_to_the_tunnel() {
+    let port = port_to_bind_later();
+    let addr = (Ipv4Addr::LOCALHOST, port);
+    let other = std::net::TcpListener::bind(addr).unwrap();
+    let other_udp = std::net::UdpSocket::bind(addr).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let config = format!(
+        "dns:\n  enable: true\n  listen: 127.0.0.1:{port}\n  nameserver: [127.0.0.1:1]\nrules: ['MATCH,DIRECT']\n"
+    );
+    std::fs::write(home.path().join("config.yaml"), config).unwrap();
+    let mut settings = super::tests::quiet_config();
+    settings.host = crate::HostProfile::ios();
+    settings.host.dns_listener = false;
+    let engine = Engine::new(settings);
+    engine
+        .init_async(home.path().to_str().unwrap(), 0)
+        .await
+        .unwrap();
+    apply(&engine).await;
+    assert!(
+        engine.faults.list().is_empty(),
+        "{:?}",
+        engine.faults.list()
+    );
+    drop((other, other_udp));
+    apply(&engine).await;
+    assert!(!accepts(port).await);
+    drop(std::net::UdpSocket::bind(addr).expect("app must leave UDP free"));
+    engine.shutdown().await;
+
+    let mut settings = super::tests::quiet_config();
+    settings.host = crate::HostProfile::ios();
+    let tunnel = Engine::new(settings);
+    tunnel
+        .init_async(home.path().to_str().unwrap(), 0)
+        .await
+        .unwrap();
+    apply(&tunnel).await;
+    assert!(accepts(port).await);
+    assert_eq!(
+        std::net::UdpSocket::bind(addr).unwrap_err().kind(),
+        std::io::ErrorKind::AddrInUse
+    );
+    tunnel.shutdown().await;
+}
+
+#[tokio::test]
 async fn shutdown_releases_dns_udp_and_tcp_ports_before_returning() {
     alone("shutdown_releases_dns_udp_and_tcp_ports_before_returning", async {
         let port = port_to_bind_later();

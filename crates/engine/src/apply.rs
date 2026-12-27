@@ -563,7 +563,7 @@ pub(crate) async fn build(
         inbounds,
         inbound_tls: None,
         tun_inet4: crate::tun::inet4_of(profile.dns.fake_ip_range),
-        dns_listen: if profile.dns.enable {
+        dns_listen: if shared.host.dns_listener && profile.dns.enable {
             profile.dns.listen.clone()
         } else {
             String::new()
