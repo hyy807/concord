@@ -1,5 +1,7 @@
 mod ctx;
 mod fetch;
+#[cfg(any(target_os = "ios", test))]
+mod ios;
 mod outbound_ip;
 mod region;
 mod rules;

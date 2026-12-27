@@ -185,6 +185,14 @@ impl Prober {
         } else {
             req.timeout
         };
+        #[cfg(target_os = "ios")]
+        let _slot = super::ios::acquire_probe(
+            &self.slots,
+            &parent.child(timeout),
+            concord_common::pressure::under_memory_pressure,
+        )
+        .await?;
+        #[cfg(not(target_os = "ios"))]
         let _slot = acquire(&self.slots, &parent.child(timeout)).await?;
 
         let ctx = parent.child(timeout);
